@@ -34,11 +34,17 @@ const STATE = {
   currentRelatorioHtml: '',
   recorder: {
     activeEtapa: '',
+    mode: '', // 'SPEECH' | 'MEDIA'
     mediaRecorder: null,
     stream: null,
     chunks: [],
     timerId: null,
-    seconds: 0
+    seconds: 0,
+    speechRec: null,
+    speechFinalText: '',
+    speechInterimText: '',
+    speechStoppedByUser: false,
+    speechFallbackUsed: false
   }
 };
 
@@ -234,6 +240,150 @@ function pickSupportedAudioMime() {
   return '';
 }
 
+function podeUsarSpeechAoVivo() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return false;
+  // iOS/Safari tem limitações conhecidas no SpeechRecognition; prefere MediaRecorder comprimido
+  const isIOS = /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
+  if (isIOS) return false;
+  if (STATE.bootstrap && STATE.bootstrap.salvarAudioDrive) return false;
+  return true;
+}
+
+function extrairNotaLocal_(texto) {
+  const t = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const mDig = t.match(/\b([1-5])\b/);
+  if (mDig) return Number(mDig[1]);
+  if (/\b(cinco|excelente|otimo|muito satisfeito|perfeito)\b/.test(t)) return 5;
+  if (/\b(quatro|bom|boa|satisfeito)\b/.test(t)) return 4;
+  if (/\b(tres|regular|mais ou menos|razoavel)\b/.test(t)) return 3;
+  if (/\b(dois|duas|ruim|insatisfeito)\b/.test(t)) return 2;
+  if (/\b(um|uma|pessimo|horrivel|muito insatisfeito)\b/.test(t)) return 1;
+  return 0;
+}
+
+function ativarVisualGravacao_(etapa, labelParar, labelTimerInicial) {
+  const btn = document.getElementById('micBtn_' + etapa);
+  const tmr = document.getElementById('micTimer_' + etapa);
+  if (btn) { btn.classList.add('recording'); btn.textContent = labelParar; }
+  if (tmr) { tmr.classList.remove('hidden'); tmr.textContent = labelTimerInicial; }
+  STATE.recorder.seconds = 0;
+  STATE.recorder.timerId = setInterval(function () {
+    STATE.recorder.seconds++;
+    if (tmr) tmr.textContent = 'Gravando: ' + String(STATE.recorder.seconds).padStart(2, '0') + 's (máx. 60s)';
+    if (STATE.recorder.seconds >= 60) pararEEnviarGravacao();
+  }, 1000);
+}
+
+async function iniciarSpeechAoVivo_(etapa) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const rec = new SR();
+  rec.lang = 'pt-BR';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+
+  STATE.recorder.activeEtapa = etapa;
+  STATE.recorder.mode = 'SPEECH';
+  STATE.recorder.speechRec = rec;
+  STATE.recorder.speechFinalText = '';
+  STATE.recorder.speechInterimText = '';
+  STATE.recorder.speechStoppedByUser = false;
+  STATE.recorder.speechFallbackUsed = false;
+
+  const tBox = document.getElementById('micTransc_' + etapa);
+  if (tBox) {
+    tBox.innerHTML = '<strong>Ouvindo ao vivo...</strong>';
+    tBox.classList.remove('hidden');
+  }
+  ativarVisualGravacao_(etapa, '⏹️ Parar e Classificar (Rápido)', 'Ouvindo ao vivo: 00s (máx. 60s)');
+
+  rec.onresult = function (ev) {
+    let fin = '';
+    let inter = '';
+    for (let i = 0; i < ev.results.length; i++) {
+      const txt = ev.results[i][0] ? ev.results[i][0].transcript : '';
+      if (ev.results[i].isFinal) fin += txt + ' ';
+      else inter += txt;
+    }
+    STATE.recorder.speechFinalText = fin.trim();
+    STATE.recorder.speechInterimText = inter.trim();
+    if (tBox) {
+      const preview = (STATE.recorder.speechFinalText + ' ' + STATE.recorder.speechInterimText).trim();
+      tBox.innerHTML = '<strong>Ouvindo:</strong> "' + escapeHtml(preview || '...') + '"';
+    }
+  };
+
+  rec.onerror = function (ev) {
+    if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'network')) {
+      STATE.recorder.speechFallbackUsed = true;
+      limparTimerRecorder_();
+      resetBotaoMic(etapa);
+      if (ev.error === 'not-allowed') {
+        toast('Permissão de microfone negada.', 'error');
+      } else {
+        iniciarMediaRecorderComprimido_(etapa);
+      }
+    }
+  };
+
+  rec.onend = function () {
+    if (STATE.recorder.speechFallbackUsed) return;
+    const textoFinal = (STATE.recorder.speechFinalText + ' ' + STATE.recorder.speechInterimText).trim();
+    limparTimerRecorder_();
+    resetBotaoMic(etapa);
+    if (!textoFinal) {
+      toast('Não captei sua fala. Tente falar mais perto do microfone.', 'error');
+      return;
+    }
+    finalizarProcessamentoTexto_(etapa, textoFinal);
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    limparTimerRecorder_();
+    resetBotaoMic(etapa);
+    await iniciarMediaRecorderComprimido_(etapa);
+  }
+}
+
+function limparTimerRecorder_() {
+  if (STATE.recorder.timerId) clearInterval(STATE.recorder.timerId);
+  STATE.recorder.timerId = null;
+}
+
+async function iniciarMediaRecorderComprimido_(etapa) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return toast('Microfone indisponível neste navegador. Use Chrome ou Safari atualizado em HTTPS.', 'error');
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+    });
+    const mime = pickSupportedAudioMime();
+    let mr;
+    try {
+      const opts = mime ? { mimeType: mime, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 };
+      mr = new MediaRecorder(stream, opts);
+    } catch (e) {
+      mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    }
+    STATE.recorder.stream = stream;
+    STATE.recorder.mediaRecorder = mr;
+    STATE.recorder.chunks = [];
+    STATE.recorder.activeEtapa = etapa;
+    STATE.recorder.mode = 'MEDIA';
+
+    mr.ondataavailable = function (ev) { if (ev.data && ev.data.size > 0) STATE.recorder.chunks.push(ev.data); };
+    mr.onstop = function () { finalizarProcessamentoAudio(etapa, mr.mimeType || mime || 'audio/webm'); };
+    mr.start();
+    ativarVisualGravacao_(etapa, '⏹️ Parar e Interpretar', 'Gravando: 00s (máx. 60s)');
+  } catch (err) {
+    toast('Permissão de microfone negada ou indisponível: ' + err.message, 'error');
+  }
+}
+
 async function toggleGravacao(etapa) {
   pararFala();
   if (STATE.recorder.activeEtapa === etapa) {
@@ -246,44 +396,20 @@ async function toggleGravacao(etapa) {
   if (!STATE.bootstrap || !STATE.bootstrap.geminiKeyConfigured) {
     return toast('Chave Gemini ainda não configurada pelo Admin. Use o toque/teclado por enquanto.', 'error');
   }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    return toast('Microfone indisponível neste navegador. Use Chrome ou Safari atualizado em HTTPS.', 'error');
-  }
-
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mime = pickSupportedAudioMime();
-    const mr = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-    STATE.recorder.stream = stream;
-    STATE.recorder.mediaRecorder = mr;
-    STATE.recorder.chunks = [];
-    STATE.recorder.activeEtapa = etapa;
-    STATE.recorder.seconds = 0;
-
-    mr.ondataavailable = function (ev) { if (ev.data && ev.data.size > 0) STATE.recorder.chunks.push(ev.data); };
-    mr.onstop = function () { finalizarProcessamentoAudio(etapa, mr.mimeType || mime || 'audio/webm'); };
-    mr.start();
-
-    const btn = document.getElementById('micBtn_' + etapa);
-    const tmr = document.getElementById('micTimer_' + etapa);
-    btn.classList.add('recording');
-    btn.textContent = '⏹️ Parar e Interpretar';
-    tmr.classList.remove('hidden');
-    tmr.textContent = 'Gravando: 00s (máx. 60s)';
-
-    STATE.recorder.timerId = setInterval(function () {
-      STATE.recorder.seconds++;
-      tmr.textContent = 'Gravando: ' + String(STATE.recorder.seconds).padStart(2, '0') + 's (máx. 60s)';
-      if (STATE.recorder.seconds >= 60) pararEEnviarGravacao();
-    }, 1000);
-  } catch (err) {
-    toast('Permissão de microfone negada ou indisponível: ' + err.message, 'error');
+  if (podeUsarSpeechAoVivo()) {
+    await iniciarSpeechAoVivo_(etapa);
+  } else {
+    await iniciarMediaRecorderComprimido_(etapa);
   }
 }
 
 function pararEEnviarGravacao() {
-  if (STATE.recorder.timerId) clearInterval(STATE.recorder.timerId);
-  STATE.recorder.timerId = null;
+  limparTimerRecorder_();
+  if (STATE.recorder.mode === 'SPEECH' && STATE.recorder.speechRec) {
+    STATE.recorder.speechStoppedByUser = true;
+    try { STATE.recorder.speechRec.stop(); } catch (e) {}
+    return;
+  }
   if (STATE.recorder.mediaRecorder && STATE.recorder.mediaRecorder.state !== 'inactive') {
     STATE.recorder.mediaRecorder.stop();
   }
@@ -304,8 +430,10 @@ function resetBotaoMic(etapa) {
   const tmr = document.getElementById('micTimer_' + etapa);
   if (tmr) tmr.classList.add('hidden');
   STATE.recorder.activeEtapa = '';
+  STATE.recorder.mode = '';
   STATE.recorder.mediaRecorder = null;
   STATE.recorder.stream = null;
+  STATE.recorder.speechRec = null;
 }
 
 function blobToBase64(blob) {
@@ -317,7 +445,93 @@ function blobToBase64(blob) {
   });
 }
 
+function aplicarResultadoVozEtapa(etapa, res) {
+  STATE.usedVoiceAny = true;
+  const tBox = document.getElementById('micTransc_' + etapa);
+  if (tBox) {
+    tBox.innerHTML = '<strong>Você disse:</strong> "' + escapeHtml(res.transcricao || '—') + '"';
+    tBox.classList.remove('hidden');
+  }
+
+  if (etapa === 'IDENTIFICACAO') {
+    if (res.quadraLote) document.getElementById('rspQL').value = res.quadraLote;
+    if (res.email) document.getElementById('rspEmail').value = res.email;
+    falarTexto('Entendi! Quadra e lote ' + (res.quadraLote || 'não identificado') +
+      '. Confira os campos preenchidos, marque o aceite de privacidade e toque em Continuar.');
+    toast('Identificação preenchida! Confira e toque em Continuar.', 'success');
+  } else if (etapa === 'SATISFACAO') {
+    if (res.nota >= 1 && res.nota <= 5) {
+      setSatisfacao(res.nota, true);
+      falarTexto('Nota ' + res.nota + ' de 5 registrada.');
+      toast('Nota ' + res.nota + '★ preenchida!', 'success');
+    } else {
+      toast('Não identifiquei uma nota de 1 a 5. Toque nas estrelas se desejar.', 'error');
+    }
+  } else if (etapa === 'SUGESTOES') {
+    const lista = res.escolhas || [];
+    lista.forEach(function (e) { STATE.escolhas[e.idSugestao] = { idSugestao: e.idSugestao, nivelPrioridade: e.nivelPrioridade }; });
+    atualizarContadorEscolhas();
+    renderCatalogoStep2();
+    if (lista.length > 0) {
+      falarTexto('Marquei ' + lista.length + ' sugestão: ' + lista.map(function (x) { return x.titulo; }).join(', ') + '. Confira abaixo ou toque em Próximo.');
+      toast(lista.length + ' sugestão(ões) selecionada(s)!', 'success');
+    } else {
+      toast('Nenhuma sugestão da lista foi reconhecida. Fale os números ou toque nos cards.', 'error');
+    }
+  } else if (etapa === 'MANIFESTACAO') {
+    const mans = res.manifestacoes || [];
+    if (mans.length === 1) {
+      const m = mans[0];
+      setManTipo(m.tipo, true);
+      setManUrgencia(m.urgencia, true);
+      document.getElementById('manCategoria').value = m.categoria;
+      document.getElementById('manTitulo').value = m.titulo;
+      document.getElementById('manDescricao').value = m.descricao;
+      document.getElementById('manLocal').value = m.localReferencia || '';
+      STATE.manTranscricaoAtual = m.transcricaoOriginal || res.transcricao || '';
+      STATE.manAudioUrlAtual = m.audioDriveUrl || '';
+      falarTexto('Classifiquei como ' + m.tipo.toLowerCase() + ' com urgência ' + m.urgencia.toLowerCase() + ': ' + m.titulo + '. Confira e toque em Enviar Pesquisa.');
+      toast('Relato transcrito e classificado! Confira abaixo.', 'success');
+    } else if (mans.length > 1) {
+      mans.forEach(function (m) { STATE.manifestacoesLista.push(m); });
+      renderManifestacoesAdicionadas();
+      falarTexto('Registrei ' + mans.length + ' relatos separados a partir da sua fala. Confira na lista abaixo e toque em Enviar Pesquisa.');
+      toast(mans.length + ' relatos adicionados automaticamente!', 'success');
+    }
+  }
+}
+
+async function finalizarProcessamentoTexto_(etapa, texto) {
+  // Atalho instantâneo (0 ms) para nota de satisfação clara
+  if (etapa === 'SATISFACAO') {
+    const notaLocal = extrairNotaLocal_(texto);
+    if (notaLocal >= 1 && notaLocal <= 5) {
+      aplicarResultadoVozEtapa(etapa, { transcricao: texto, nota: notaLocal });
+      return;
+    }
+  }
+  setLoading(true, 'Classificando rapidamente sua fala...');
+  try {
+    const res = await callApi('processarTextoEtapa', {
+      etapa: etapa,
+      transcricao: texto,
+      respondentToken: STATE.respondentToken
+    });
+    aplicarResultadoVozEtapa(etapa, res);
+  } catch (err) {
+    const tBox = document.getElementById('micTransc_' + etapa);
+    if (tBox) {
+      tBox.innerHTML = '<strong style="color:#991b1b;">Erro ao classificar fala:</strong> ' + escapeHtml(err.message);
+      tBox.classList.remove('hidden');
+    }
+    toast(err.message, 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
 async function finalizarProcessamentoAudio(etapa, mime) {
+  limparTimerRecorder_();
   resetBotaoMic(etapa);
   const blob = new Blob(STATE.recorder.chunks, { type: mime });
   if (blob.size < 800) {
@@ -332,58 +546,7 @@ async function finalizarProcessamentoAudio(etapa, mime) {
       audioMime: mime,
       respondentToken: STATE.respondentToken
     });
-    STATE.usedVoiceAny = true;
-
-    const tBox = document.getElementById('micTransc_' + etapa);
-    tBox.innerHTML = '<strong>Você disse:</strong> "' + escapeHtml(res.transcricao || '—') + '"';
-    tBox.classList.remove('hidden');
-
-    if (etapa === 'IDENTIFICACAO') {
-      if (res.quadraLote) document.getElementById('rspQL').value = res.quadraLote;
-      if (res.email) document.getElementById('rspEmail').value = res.email;
-      falarTexto('Entendi! Quadra e lote ' + (res.quadraLote || 'não identificado') +
-        '. Confira os campos preenchidos, marque o aceite de privacidade e toque em Continuar.');
-      toast('Identificação preenchida! Confira e toque em Continuar.', 'success');
-    } else if (etapa === 'SATISFACAO') {
-      if (res.nota >= 1 && res.nota <= 5) {
-        setSatisfacao(res.nota, true);
-        falarTexto('Nota ' + res.nota + ' de 5 registrada.');
-        toast('Nota ' + res.nota + '★ preenchida!', 'success');
-      } else {
-        toast('Não identifiquei uma nota de 1 a 5. Toque nas estrelas se desejar.', 'error');
-      }
-    } else if (etapa === 'SUGESTOES') {
-      const lista = res.escolhas || [];
-      lista.forEach(function (e) { STATE.escolhas[e.idSugestao] = { idSugestao: e.idSugestao, nivelPrioridade: e.nivelPrioridade }; });
-      atualizarContadorEscolhas();
-      renderCatalogoStep2();
-      if (lista.length > 0) {
-        falarTexto('Marquei ' + lista.length + ' sugestão: ' + lista.map(function (x) { return x.titulo; }).join(', ') + '. Confira abaixo ou toque em Próximo.');
-        toast(lista.length + ' sugestão(ões) selecionada(s)!', 'success');
-      } else {
-        toast('Nenhuma sugestão da lista foi reconhecida. Fale os números ou toque nos cards.', 'error');
-      }
-    } else if (etapa === 'MANIFESTACAO') {
-      const mans = res.manifestacoes || [];
-      if (mans.length === 1) {
-        const m = mans[0];
-        setManTipo(m.tipo, true);
-        setManUrgencia(m.urgencia, true);
-        document.getElementById('manCategoria').value = m.categoria;
-        document.getElementById('manTitulo').value = m.titulo;
-        document.getElementById('manDescricao').value = m.descricao;
-        document.getElementById('manLocal').value = m.localReferencia || '';
-        STATE.manTranscricaoAtual = m.transcricaoOriginal || res.transcricao || '';
-        STATE.manAudioUrlAtual = m.audioDriveUrl || '';
-        falarTexto('Classifiquei como ' + m.tipo.toLowerCase() + ' com urgência ' + m.urgencia.toLowerCase() + ': ' + m.titulo + '. Confira e toque em Enviar Pesquisa.');
-        toast('Relato transcrito e classificado! Confira abaixo.', 'success');
-      } else if (mans.length > 1) {
-        mans.forEach(function (m) { STATE.manifestacoesLista.push(m); });
-        renderManifestacoesAdicionadas();
-        falarTexto('Registrei ' + mans.length + ' relatos separados a partir da sua fala. Confira na lista abaixo e toque em Enviar Pesquisa.');
-        toast(mans.length + ' relatos adicionados automaticamente!', 'success');
-      }
-    }
+    aplicarResultadoVozEtapa(etapa, res);
   } catch (err) {
     const tBox = document.getElementById('micTransc_' + etapa);
     if (tBox) {
