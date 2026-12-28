@@ -250,8 +250,253 @@ function podeUsarSpeechAoVivo() {
   return true;
 }
 
+function normalizarTextoComparacao_(texto) {
+  return String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizarEmailSemAcentos_(raw) {
+  if (!raw) return '';
+  let s = normalizarTextoComparacao_(raw).trim();
+  s = s
+    .replace(/\barroba\b/g, '@')
+    .replace(/\b(underline|sublinhado|underscore)\b/g, '_')
+    .replace(/\b(hifen|traco)\b/g, '-')
+    .replace(/\bponto\b/g, '.');
+  s = s.replace(/\s+/g, '').replace(/[^a-z0-9@._+\-]/g, '').replace(/\.{2,}/g, '.');
+  s = s.replace(/^\.+|\.+$/g, '');
+  return s;
+}
+
+const PALAVRAS_NUM_PT_ = {
+  zero: 0, um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+  treze: 13, quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16,
+  dezessete: 17, dezoito: 18, dezenove: 19, vinte: 20,
+  trinta: 30, quarenta: 40, cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90
+};
+
+function parseNumeroPt_(raw) {
+  const s = normalizarTextoComparacao_(raw).trim();
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  if (Object.prototype.hasOwnProperty.call(PALAVRAS_NUM_PT_, s)) return PALAVRAS_NUM_PT_[s];
+  const mComp = s.match(/^(vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa)\s+e\s+(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)$/);
+  if (mComp) return PALAVRAS_NUM_PT_[mComp[1]] + PALAVRAS_NUM_PT_[mComp[2]];
+  return NaN;
+}
+
+function extrairIdentificacaoLocal_(texto) {
+  const t = normalizarTextoComparacao_(texto);
+  let quadraLote = '';
+
+  const mCompact = t.match(/\bq\s*(\d{1,3})\s*[-/\s]?\s*l\s*(\d{1,3})\b/);
+  if (mCompact) {
+    quadraLote = 'Q' + String(parseInt(mCompact[1], 10)).padStart(2, '0') + '-L' + String(parseInt(mCompact[2], 10)).padStart(2, '0');
+  } else {
+    const numPat = '(\\d{1,3}|(?:vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa)(?:\\s+e\\s+(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove))?|dezenove|dezoito|dezessete|dezesseis|quinze|quatorze|catorze|treze|doze|onze|dez|nove|oito|sete|seis|cinco|quatro|tres|duas|dois|uma|um|zero)';
+    const mQ = t.match(new RegExp('(?:quadra|bloco|\\bq\\b)[\\s\\-.:]*' + numPat + '\\b'));
+    const mL = t.match(new RegExp('(?:lote|casa|\\bl\\b)[\\s\\-.:]*' + numPat + '\\b'));
+    if (mQ && mL) {
+      const nQ = parseNumeroPt_(mQ[1]);
+      const nL = parseNumeroPt_(mL[1]);
+      if (!isNaN(nQ) && !isNaN(nL)) {
+        quadraLote = 'Q' + String(nQ).padStart(2, '0') + '-L' + String(nL).padStart(2, '0');
+      }
+    }
+  }
+
+  let email = '';
+  const mAt = t.match(/[a-z0-9._+\-]+\s*@\s*[a-z0-9.\-]+\.[a-z]{2,}/);
+  if (mAt) {
+    email = normalizarEmailSemAcentos_(mAt[0]);
+  } else if (/\barroba\b/.test(t)) {
+    let seg = '';
+    const mAfterKey = t.match(/(?:e-?mail|correio)\s*(?:e|:)?\s*(.+)$/);
+    if (mAfterKey) {
+      seg = mAfterKey[1];
+    } else {
+      const mAround = t.match(/([a-z0-9._+\-\s]{2,}\barroba\b[a-z0-9._+\-\s]{2,})/);
+      if (mAround) seg = mAround[1];
+    }
+    seg = seg.replace(/\s+(?:obrigad[oa]|pronto|ok|fim|por favor).*$/, '').replace(/[;,!?]+.*$/, '');
+    const cand = normalizarEmailSemAcentos_(seg);
+    if (/^[a-z0-9._+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(cand)) email = cand;
+  }
+
+  const modo = (STATE.bootstrap && STATE.bootstrap.modoAcesso) || 'QL_E_EMAIL';
+  const okEmail = /^[a-z0-9._+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(email);
+  const completo = modo === 'SOMENTE_QL' ? Boolean(quadraLote) : Boolean(quadraLote && okEmail);
+  if (!completo) return null;
+  return { transcricao: texto, quadraLote: quadraLote, email: email };
+}
+
+function detectarPrioridadeTrecho_(trecho) {
+  const s = normalizarTextoComparacao_(trecho);
+  if (/(muito prioritari|prioridade maxima|alta prioridade|\balta\b|\burgente\b|\bessencial\b|\bcritic)/.test(s)) return 'MUITO_PRIORITARIO';
+  if (/(desejavel|baixa prioridade|\bbaixa\b|\bopcional\b|se der|se possivel)/.test(s)) return 'DESEJAVEL';
+  if (/(importante|media prioridade|\bmedia\b|\bmedio\b|\bnormal\b)/.test(s)) return 'IMPORTANTE';
+  return null;
+}
+
+const STOPWORDS_SUG_ = {
+  de: 1, da: 1, do: 1, das: 1, dos: 1, para: 1, com: 1, sem: 1, por: 1,
+  no: 1, na: 1, nos: 1, nas: 1, ao: 1, aos: 1, as: 1, os: 1, um: 1, uma: 1,
+  que: 1, mais: 1, menos: 1, seu: 1, sua: 1, area: 1, areas: 1, condominio: 1,
+  sistema: 1, instalacao: 1, reforma: 1, melhoria: 1, criacao: 1, ampliacao: 1,
+  troca: 1, manutencao: 1, interna: 1, internas: 1, interno: 1, internos: 1,
+  geral: 1, gerais: 1, novo: 1, nova: 1, novos: 1, novas: 1, uso: 1, comum: 1, comuns: 1
+};
+
+function stemPtToken_(w) {
+  return (w && w.length >= 5 && w.endsWith('s')) ? w.slice(0, -1) : w;
+}
+
+function extrairSugestoesLocal_(texto, catalogo, maxEsc) {
+  const lista = Array.isArray(catalogo) ? catalogo : [];
+  if (!lista.length) return null;
+  const t = normalizarTextoComparacao_(texto);
+  if (!t.trim()) return null;
+
+  const porNumero = {};
+  const tokenFreq = {};
+  const itemTokens = {};
+
+  lista.forEach(function (s) {
+    porNumero[Number(s.Numero_Ordem)] = s;
+    const rawToks = normalizarTextoComparacao_(s.Titulo).split(/[^a-z0-9]+/).filter(function (w) {
+      return w.length >= 3 && !STOPWORDS_SUG_[w];
+    });
+    const stems = [];
+    const seenSt = {};
+    rawToks.forEach(function (w) {
+      const st = stemPtToken_(w);
+      if (!seenSt[st]) { seenSt[st] = 1; stems.push(st); tokenFreq[st] = (tokenFreq[st] || 0) + 1; }
+    });
+    itemTokens[s.ID_Sugestao] = stems;
+  });
+
+  // Coleta tokens da fala com suas posições
+  const falaToks = [];
+  const tokRe = /[a-z0-9]+/g;
+  let tm;
+  while ((tm = tokRe.exec(t)) !== null) {
+    falaToks.push({ raw: tm[0], stem: stemPtToken_(tm[0]), start: tm.index, end: tm.index + tm[0].length });
+  }
+
+  const hitsById = {};
+  function addHit(item, start, end, score, fonte) {
+    const prev = hitsById[item.ID_Sugestao];
+    if (!prev || score > prev.score || (score === prev.score && start < prev.start)) {
+      hitsById[item.ID_Sugestao] = {
+        item: item,
+        start: prev ? Math.min(prev.start, start) : start,
+        end: prev ? Math.max(prev.end, end) : end,
+        score: prev ? Math.max(prev.score, score) : score,
+        fonte: (prev && prev.fonte === 'NUM') ? 'NUM' : fonte
+      };
+    }
+  }
+
+  // 1. Correspondência por número (explícita com palavra ou dígito direto)
+  const numWordPat = '(?:numero|n[º°o]?\\.?|sugestao|item|opcao|opcoes)\\s+(\\d{1,3}|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte)\\b';
+  const reNumExp = new RegExp(numWordPat, 'g');
+  let nm;
+  while ((nm = reNumExp.exec(t)) !== null) {
+    const n = parseNumeroPt_(nm[1]);
+    if (!isNaN(n) && porNumero[n]) addHit(porNumero[n], nm.index, nm.index + nm[0].length, 100, 'NUM');
+  }
+
+  const reDigit = /\b(\d{1,3})\b/g;
+  while ((nm = reDigit.exec(t)) !== null) {
+    const n = parseInt(nm[1], 10);
+    if (porNumero[n]) {
+      // Evita interpretar "nota 5" ou "q04" caso apareça
+      const pre = t.slice(Math.max(0, nm.index - 8), nm.index);
+      if (/\b(?:q|l|nota)\s*$/.test(pre)) continue;
+      addHit(porNumero[n], nm.index, nm.index + nm[0].length, 90, 'NUM');
+    }
+  }
+
+  // Também aceita número por extenso sem "número" quando seguido diretamente de prioridade
+  // (ex.: "um importante e cinco desejável")
+  const reExtPri = /\b(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|treze|quatorze|catorze|quinze|dezesseis|dezessete|dezoito|dezenove|vinte)(?=\s+(?:como\s+)?(?:muito\s+prioritari|prioridade|urgente|essencial|importante|desejavel|opcional|alta|media|medio|baixa|normal))/g;
+  while ((nm = reExtPri.exec(t)) !== null) {
+    const n = parseNumeroPt_(nm[1]);
+    if (!isNaN(n) && porNumero[n]) addHit(porNumero[n], nm.index, nm.index + nm[0].length, 85, 'NUM');
+  }
+
+  // 2. Correspondência por palavras-chave do título (ex.: "iluminação led", "playground")
+  lista.forEach(function (s) {
+    const stems = itemTokens[s.ID_Sugestao];
+    if (!stems.length) return;
+    let matchedCount = 0;
+    let uniqueHit = false;
+    let score = 0;
+    let minStart = Infinity;
+    let maxEnd = -1;
+    const seen = {};
+
+    falaToks.forEach(function (ft) {
+      if (stems.indexOf(ft.stem) !== -1 && !seen[ft.stem]) {
+        seen[ft.stem] = 1;
+        matchedCount++;
+        const freq = tokenFreq[ft.stem] || 1;
+        if (freq === 1 && ft.raw.length >= 3) { uniqueHit = true; score += 10; }
+        else { score += 4 / freq; }
+        if (ft.start < minStart) minStart = ft.start;
+        if (ft.end > maxEnd) maxEnd = ft.end;
+      }
+    });
+
+    if (matchedCount >= 2 || (uniqueHit && matchedCount >= 1)) {
+      addHit(s, minStart, maxEnd, score, 'TIT');
+    }
+  });
+
+  // Se houver matches numéricos explícitos, também aceita matches fortes por título em trechos distintos
+  const hits = Object.keys(hitsById).map(function (k) { return hitsById[k]; }).sort(function (a, b) { return a.start - b.start; });
+  if (!hits.length) return null;
+
+  // 3. Detecta prioridade por trecho (depois de cada item até o próximo)
+  hits.forEach(function (h, idx) {
+    const nextStart = idx + 1 < hits.length ? hits[idx + 1].start : t.length;
+    const afterSlice = t.slice(h.end, Math.min(nextStart, h.end + 55));
+    h.prioridade = detectarPrioridadeTrecho_(afterSlice);
+    h.priFromAfter = Boolean(h.prioridade);
+  });
+
+  // Caso de prioridade escrita logo ANTES do item (ex.: "muito prioritário: número 3")
+  hits.forEach(function (h, idx) {
+    if (h.prioridade) return;
+    const prevEnd = idx > 0 ? hits[idx - 1].end : 0;
+    const prevSlice = t.slice(Math.max(prevEnd, h.start - 40), h.start);
+    const pBefore = detectarPrioridadeTrecho_(prevSlice);
+    if (pBefore && (idx === 0 || !hits[idx - 1].priFromAfter)) {
+      h.prioridade = pBefore;
+    }
+  });
+
+  // Caso de prioridade global no final (ex.: "sugestões 1, 3 e 5 como muito prioritárias")
+  if (hits.length > 1 && hits[hits.length - 1].priFromAfter) {
+    const lastPri = hits[hits.length - 1].prioridade;
+    for (let i = hits.length - 2; i >= 0; i--) {
+      if (!hits[i].prioridade) hits[i].prioridade = lastPri;
+      else break;
+    }
+  }
+
+  const limit = (maxEsc && Number(maxEsc) > 0) ? Number(maxEsc) : hits.length;
+  const escolhas = hits.slice(0, limit).map(function (h) {
+    return {
+      idSugestao: h.item.ID_Sugestao,
+      titulo: h.item.Titulo,
+      nivelPrioridade: h.prioridade || 'IMPORTANTE'
+    };
+  });
+  return { transcricao: texto, escolhas: escolhas };
+}
+
 function extrairNotaLocal_(texto) {
-  const t = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const t = normalizarTextoComparacao_(texto);
   const mDig = t.match(/\b([1-5])\b/);
   if (mDig) return Number(mDig[1]);
   if (/\b(cinco|excelente|otimo|muito satisfeito|perfeito)\b/.test(t)) return 5;
@@ -454,8 +699,9 @@ function aplicarResultadoVozEtapa(etapa, res) {
   }
 
   if (etapa === 'IDENTIFICACAO') {
+    const emailLimpo = normalizarEmailSemAcentos_(res.email || '');
     if (res.quadraLote) document.getElementById('rspQL').value = res.quadraLote;
-    if (res.email) document.getElementById('rspEmail').value = res.email;
+    if (emailLimpo) document.getElementById('rspEmail').value = emailLimpo;
     falarTexto('Entendi! Quadra e lote ' + (res.quadraLote || 'não identificado') +
       '. Confira os campos preenchidos, marque o aceite de privacidade e toque em Continuar.');
     toast('Identificação preenchida! Confira e toque em Continuar.', 'success');
@@ -502,11 +748,25 @@ function aplicarResultadoVozEtapa(etapa, res) {
 }
 
 async function finalizarProcessamentoTexto_(etapa, texto) {
-  // Atalho instantâneo (0 ms) para nota de satisfação clara
+  // Atalhos instantâneos (0 ms no navegador) antes de chamar Apps Script + Gemini
   if (etapa === 'SATISFACAO') {
     const notaLocal = extrairNotaLocal_(texto);
     if (notaLocal >= 1 && notaLocal <= 5) {
       aplicarResultadoVozEtapa(etapa, { transcricao: texto, nota: notaLocal });
+      return;
+    }
+  } else if (etapa === 'IDENTIFICACAO') {
+    const idLocal = extrairIdentificacaoLocal_(texto);
+    if (idLocal) {
+      aplicarResultadoVozEtapa(etapa, idLocal);
+      return;
+    }
+  } else if (etapa === 'SUGESTOES') {
+    const catalogo = (STATE.bootstrap && STATE.bootstrap.catalogo) || [];
+    const maxEsc = STATE.bootstrap ? Number(STATE.bootstrap.maxSugestoesEscolher || 0) : 5;
+    const sugLocal = extrairSugestoesLocal_(texto, catalogo, maxEsc);
+    if (sugLocal && sugLocal.escolhas.length > 0) {
+      aplicarResultadoVozEtapa(etapa, sugLocal);
       return;
     }
   }
