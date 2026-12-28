@@ -103,8 +103,12 @@ function toast(msg, type) {
   const div = document.createElement('div');
   div.className = 'toast ' + (type || '');
   div.textContent = msg;
+  div.title = 'Toque para fechar';
+  div.style.cursor = 'pointer';
+  div.onclick = function () { if (div.parentNode) div.parentNode.removeChild(div); };
   area.appendChild(div);
-  setTimeout(function () { if (div.parentNode) div.parentNode.removeChild(div); }, 5000);
+  const duracaoMs = type === 'error' ? 12000 : 5000;
+  setTimeout(function () { if (div.parentNode) div.parentNode.removeChild(div); }, duracaoMs);
 }
 
 function escapeHtml(str) {
@@ -381,6 +385,11 @@ async function finalizarProcessamentoAudio(etapa, mime) {
       }
     }
   } catch (err) {
+    const tBox = document.getElementById('micTransc_' + etapa);
+    if (tBox) {
+      tBox.innerHTML = '<strong style="color:#991b1b;">Erro ao processar áudio:</strong> ' + escapeHtml(err.message);
+      tBox.classList.remove('hidden');
+    }
     toast(err.message, 'error');
   } finally {
     setLoading(false);
