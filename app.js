@@ -267,18 +267,56 @@ function normalizarEmailSemAcentos_(raw) {
   return s;
 }
 
+function normalizarQuadraLoteVoz_(raw) {
+  if (!raw) return '';
+  const s = normalizarTextoComparacao_(raw).toUpperCase().trim();
+  const mQL = s.match(/(?:QUADRA|BLOCO|\bQ)\s*[:\-./]?\s*(\d+(?:[.,]\d+)?)\s*[\-,/;\s]*\s*(?:LOTE|CASA|\bL)\s*[:\-./]?\s*(\d+(?:[.,]\d+)?)/);
+  if (mQL) {
+    const qInt = parseInt(mQL[1].replace(/[.,]/g, ''), 10);
+    const lInt = parseInt(mQL[2].replace(/[.,]/g, ''), 10);
+    if (!isNaN(qInt) && !isNaN(lInt)) {
+      return 'Q' + String(qInt).padStart(2, '0') + '-L' + String(lInt).padStart(2, '0');
+    }
+  }
+  const mQDec = s.match(/^(?:QUADRA|BLOCO|Q)\s*[:\-]?\s*(\d+)[.,](\d+)$/);
+  if (mQDec) {
+    const qInt = parseInt(mQDec[1], 10);
+    const lInt = parseInt(mQDec[2], 10);
+    if (!isNaN(qInt) && !isNaN(lInt)) {
+      return 'Q' + String(qInt).padStart(2, '0') + '-L' + String(lInt).padStart(2, '0');
+    }
+  }
+  const mPair = s.match(/^(\d+)\s*[.,\-/]\s*(\d+)$/);
+  if (mPair) {
+    const qInt = parseInt(mPair[1], 10);
+    const lInt = parseInt(mPair[2], 10);
+    if (!isNaN(qInt) && !isNaN(lInt)) {
+      return 'Q' + String(qInt).padStart(2, '0') + '-L' + String(lInt).padStart(2, '0');
+    }
+  }
+  return s.replace(/(\d+)[.,](\d+)/g, '$1$2').replace(/\s+/g, '');
+}
+
 const PALAVRAS_NUM_PT_ = {
   zero: 0, um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
   seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
   treze: 13, quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16,
   dezessete: 17, dezoito: 18, dezenove: 19, vinte: 20,
-  trinta: 30, quarenta: 40, cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90
+  trinta: 30, quarenta: 40, cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90,
+  cem: 100, cento: 100, duzentos: 200, trezentos: 300, quatrocentos: 400,
+  quinhentos: 500, seiscentos: 600, setecentos: 700, oitocentos: 800, novecentos: 900
 };
 
 function parseNumeroPt_(raw) {
-  const s = normalizarTextoComparacao_(raw).trim();
-  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  let s = normalizarTextoComparacao_(raw).trim().replace(/\s+/g, ' ');
+  if (/^\d+(?:[.,]\d+)?$/.test(s)) return parseInt(s.replace(/[.,]/g, ''), 10);
+  s = s.replace(/^zero\s+/, '');
   if (Object.prototype.hasOwnProperty.call(PALAVRAS_NUM_PT_, s)) return PALAVRAS_NUM_PT_[s];
+  const mCent = s.match(/^(cento|duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos)\s+e\s+(.+)$/);
+  if (mCent) {
+    const resto = parseNumeroPt_(mCent[2]);
+    if (!isNaN(resto) && resto < 100) return PALAVRAS_NUM_PT_[mCent[1]] + resto;
+  }
   const mComp = s.match(/^(vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa)\s+e\s+(um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove)$/);
   if (mComp) return PALAVRAS_NUM_PT_[mComp[1]] + PALAVRAS_NUM_PT_[mComp[2]];
   return NaN;
@@ -288,18 +326,39 @@ function extrairIdentificacaoLocal_(texto) {
   const t = normalizarTextoComparacao_(texto);
   let quadraLote = '';
 
-  const mCompact = t.match(/\bq\s*(\d{1,3})\s*[-/\s]?\s*l\s*(\d{1,3})\b/);
+  // Remove trechos de e-mail antes de procurar Quadra/Lote (evita capturar "q04l01" dentro do e-mail)
+  const tSemEmail = t
+    .replace(/[a-z0-9._+\-]+\s*@\s*[a-z0-9.\-]+\.[a-z]{2,}/g, ' ')
+    .replace(/[a-z0-9._+\-]+(?:\s+(?:ponto|underline|sublinhado|underscore|hifen|traco)\s+[a-z0-9._+\-]+)*\s+arroba\s+[a-z0-9._+\-]+(?:\s+(?:ponto|hifen|traco)\s+[a-z0-9._+\-]+)*/g, ' ');
+
+  const mCompact = tSemEmail.match(/\bq\s*(\d+(?:[.,]\d+)?)\s*[-/\s]?\s*l\s*(\d+(?:[.,]\d+)?)\b/);
   if (mCompact) {
-    quadraLote = 'Q' + String(parseInt(mCompact[1], 10)).padStart(2, '0') + '-L' + String(parseInt(mCompact[2], 10)).padStart(2, '0');
+    const qInt = parseInt(mCompact[1].replace(/[.,]/g, ''), 10);
+    const lInt = parseInt(mCompact[2].replace(/[.,]/g, ''), 10);
+    if (!isNaN(qInt) && !isNaN(lInt)) {
+      quadraLote = 'Q' + String(qInt).padStart(2, '0') + '-L' + String(lInt).padStart(2, '0');
+    }
   } else {
-    const numPat = '(\\d{1,3}|(?:vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa)(?:\\s+e\\s+(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove))?|dezenove|dezoito|dezessete|dezesseis|quinze|quatorze|catorze|treze|doze|onze|dez|nove|oito|sete|seis|cinco|quatro|tres|duas|dois|uma|um|zero)';
-    const mQ = t.match(new RegExp('(?:quadra|bloco|\\bq\\b)[\\s\\-.:]*' + numPat + '\\b'));
-    const mL = t.match(new RegExp('(?:lote|casa|\\bl\\b)[\\s\\-.:]*' + numPat + '\\b'));
+    const dezPat = '(?:vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa)(?:\\s+e\\s+(?:um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove))?';
+    const teenPat = 'dezenove|dezoito|dezessete|dezesseis|quinze|quatorze|catorze|treze|doze|onze|dez|nove|oito|sete|seis|cinco|quatro|tres|duas|dois|uma|um|zero';
+    const centPat = 'cem|(?:cento|duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos)(?:\\s+e\\s+(?:' + dezPat + '|' + teenPat + '))?';
+    const numPat = '(\\d+(?:[.,]\\d+)?|(?:zero\\s+)?(?:' + centPat + '|' + dezPat + '|' + teenPat + '))';
+    const mQ = tSemEmail.match(new RegExp('(?:quadra|bloco|\\bq\\b)[\\s\\-.:]*(?:e\\s+)?' + numPat + '\\b'));
+    const mL = tSemEmail.match(new RegExp('(?:lote|casa|\\bl\\b)[\\s\\-.:]*(?:e\\s+)?' + numPat + '\\b'));
     if (mQ && mL) {
       const nQ = parseNumeroPt_(mQ[1]);
       const nL = parseNumeroPt_(mL[1]);
       if (!isNaN(nQ) && !isNaN(nL)) {
         quadraLote = 'Q' + String(nQ).padStart(2, '0') + '-L' + String(nL).padStart(2, '0');
+      }
+    } else if (mQ && !mL) {
+      const mQDec = tSemEmail.match(/(?:quadra|bloco|\bq\b)[\s\-.:]*(\d+)[.,](\d+)\b/);
+      if (mQDec) {
+        const nQ = parseInt(mQDec[1], 10);
+        const nL = parseInt(mQDec[2], 10);
+        if (!isNaN(nQ) && !isNaN(nL)) {
+          quadraLote = 'Q' + String(nQ).padStart(2, '0') + '-L' + String(nL).padStart(2, '0');
+        }
       }
     }
   }
@@ -317,14 +376,19 @@ function extrairIdentificacaoLocal_(texto) {
       const mAround = t.match(/([a-z0-9._+\-\s]{2,}\barroba\b[a-z0-9._+\-\s]{2,})/);
       if (mAround) seg = mAround[1];
     }
-    seg = seg.replace(/\s+(?:obrigad[oa]|pronto|ok|fim|por favor).*$/, '').replace(/[;,!?]+.*$/, '');
+    seg = seg.replace(/\s+(?:e\s+(?:(?:a|o)\s+)?(?:(?:minha|meu)\s+)?(?:quadra|lote|bloco|casa)|(?:quadra|lote)\b|obrigad[oa]|pronto|ok|fim|por favor).*$/, '').replace(/[;,!?]+.*$/, '');
     const cand = normalizarEmailSemAcentos_(seg);
     if (/^[a-z0-9._+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(cand)) email = cand;
   }
 
   const modo = (STATE.bootstrap && STATE.bootstrap.modoAcesso) || 'QL_E_EMAIL';
   const okEmail = /^[a-z0-9._+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(email);
-  const completo = modo === 'SOMENTE_QL' ? Boolean(quadraLote) : Boolean(quadraLote && okEmail);
+  const temEmailNoTexto = /\b(e-?mail|correio|arroba)\b|@/.test(t);
+  const temQLNoTexto = /\b(quadra|bloco|lote|casa|q\d+)\b/.test(tSemEmail);
+  const completo = (modo === 'SOMENTE_QL' && Boolean(quadraLote)) ||
+    Boolean(quadraLote && okEmail) ||
+    Boolean(quadraLote && !temEmailNoTexto) ||
+    Boolean(okEmail && !temQLNoTexto);
   if (!completo) return null;
   return { transcricao: texto, quadraLote: quadraLote, email: email };
 }
@@ -495,6 +559,94 @@ function extrairSugestoesLocal_(texto, catalogo, maxEsc) {
   return { transcricao: texto, escolhas: escolhas };
 }
 
+function extrairManifestacaoLocal_(texto) {
+  const bruto = String(texto || '').trim();
+  if (!bruto) return null;
+  const t = normalizarTextoComparacao_(bruto);
+
+  let descricao = bruto.charAt(0).toUpperCase() + bruto.slice(1);
+  if (!/[.!?]$/.test(descricao)) descricao += '.';
+  descricao = descricao.slice(0, 2000);
+
+  // Tipo (ELOGIO | RECLAMACAO | SUGESTAO)
+  let scoreElogio = 0;
+  let scoreRecl = 0;
+  let scoreSug = 0;
+  if (/\b(elogio|elogiar|parabens|parabenizar|excelente|otimo|otima|maravilhoso|adorei|gostei muito|bom trabalho|muito bom|muito boa|ficou lindo|ficou otimo|obrigad[oa] pela)\b/.test(t)) scoreElogio += 3;
+  if (/\b(reclamacao|reclamar|reclamo|problema|quebrad[oa]|apagad[oa]|vazamento|vazando|sujeira|suj[oa]|barulho|aberto a noite|travando|defeito|estraga\w*|falta de|demorando|perigoso|perigo|buraco|insegur[oa]|mau cheiro|odor|entupid[oa]|lixo espalhado|correndo demais|acima da velocidade|desrespeito)\b/.test(t)) scoreRecl += 3;
+  if (/\b(sugestao|sugiro|sugerir|ideia|proposta|proponho|poderia\w*|seria bom|seria otimo|gostaria que|melhorar|instalar|colocar|criar|implantar|fazer uma|fazer um|ampliar|reformar|trocar)\b/.test(t)) scoreSug += 2;
+  if (/\b(critica|criticar)\b/.test(t)) scoreRecl += 2;
+
+  let tipo = 'SUGESTAO';
+  if (scoreElogio > scoreRecl && scoreElogio > scoreSug) tipo = 'ELOGIO';
+  else if (scoreRecl >= scoreSug && scoreRecl > 0) tipo = 'RECLAMACAO';
+
+  // Categoria (6 IDs oficiais)
+  const catKeywords = {
+    SEGURANCA_PORTARIA: ['seguranca', 'portaria', 'portao', 'camera', 'cftv', 'ronda', 'vigilante', 'porteiro', 'acesso', 'facial', 'biometria', 'lpr', 'cerca', 'alarme', 'invasao', 'assalto', 'furt', 'roub', 'visitante', 'prestador', 'identificacao', 'monitoramento', 'cancela', 'perigoso', 'travando aberto'],
+    INFRAESTRUTURA_OBRAS: ['infraestrutura', 'obra', 'poste', 'iluminacao', 'luz', 'led', 'asfalto', 'buraco', 'calcada', 'drenagem', 'poca', 'esgoto', 'agua', 'vazamento', 'tubulacao', 'energia', 'eletric', 'solar', 'muro', 'pavimentacao', 'lombada', 'faixa', 'sinalizacao', 'placa', 'manutencao', 'fiação', 'fiacao'],
+    AREAS_COMUNS_LAZER: ['lazer', 'piscina', 'salao', 'churrasqueira', 'playground', 'parquinho', 'brinquedo', 'academia', 'quadra esportiva', 'campo', 'clube', 'mesa', 'cadeira', 'banheiro', 'vestiario', 'sauna', 'espaco gourmet', 'reserva', 'agendamento', 'sombra', 'cobertura', 'praca'],
+    LIMPEZA_PAISAGISMO: ['limpeza', 'limpar', 'sujeira', 'sujo', 'lixo', 'lixeira', 'coleta', 'reciclagem', 'seletiva', 'poda', 'jardim', 'jardinagem', 'paisagismo', 'grama', 'mato', 'arvore', 'muda', 'folha', 'entulho', 'odor', 'cheiro', 'inseto', 'mosquito', 'dengue', 'rato', 'formiga', 'praga'],
+    CONVIVENCIA_REGIMENTO: ['convivencia', 'regimento', 'barulho', 'som', 'silencio', 'festa', 'velocidade', 'correndo', 'transito', 'estacionamento', 'vaga', 'cachorro', 'pet', 'animal', 'fezes', 'horario', 'multa', 'notificacao', 'vizinho', 'fiscalizacao', 'respeito'],
+    GESTAO_COMUNICACAO: ['gestao', 'administracao', 'sindico', 'diretoria', 'conselho', 'comunicacao', 'boletim', 'transparencia', 'prestacao de contas', 'assembleia', 'taxa', 'boleto', 'financeiro', 'orcamento', 'chamado', 'protocolo', 'aplicativo', 'app', 'whatsapp', 'email', 'atendimento', 'reuniao']
+  };
+  let categoria = 'GESTAO_COMUNICACAO';
+  let bestCatScore = 0;
+  Object.keys(catKeywords).forEach(function (catId) {
+    let sc = 0;
+    catKeywords[catId].forEach(function (kw) {
+      if (t.indexOf(kw) !== -1) sc += kw.indexOf(' ') !== -1 ? 2 : 1;
+    });
+    if (sc > bestCatScore) { bestCatScore = sc; categoria = catId; }
+  });
+
+  // Urgência (CRITICA | ALTA | MEDIA | BAIXA)
+  let urgencia = tipo === 'ELOGIO' ? 'BAIXA' : 'MEDIA';
+  if (/\b(critica|critico|emergencia|urgencia maxima|urgentissimo|muito perigoso|risco de vida|risco grave|incendio|choque|aberto a noite|invasao|vazamento grave|sem agua|sem luz)\b/.test(t)) {
+    urgencia = 'CRITICA';
+  } else if (/\b(urgente|alta|prioritario|prioritaria|grave|perigoso|perigo|imediato|imediatamente|rapido|serio|preocupante)\b/.test(t)) {
+    urgencia = 'ALTA';
+  } else if (/\b(baixa|tranquilo|sem pressa|quando puder|futuro|opcional|simples|pequeno detalhe)\b/.test(t)) {
+    urgencia = 'BAIXA';
+  }
+
+  // Local / Referência
+  let localReferencia = '';
+  const mLoc = bruto.match(/\b((?:portaria|port[aã]o(?:\s+de\s+servi[cç]o|\s+principal|\s+social)?|quadra\s+\d+(?:\s*,?\s*lote\s+\d+)?|lote\s+\d+|piscina|sal[aã]o(?:\s+de\s+festas)?|churrasqueira(?:\s+\d+)?|playground|parquinho|academia|entrada(?:\s+principal|\s+de\s+servi[cç]o)?|rotat[oó]ria(?:\s+central|\s+principal)?|alameda\s+[A-Za-zÀ-ÿ0-9]+|rua\s+[A-Za-zÀ-ÿ0-9]+|[aá]rea\s+de\s+lazer|estacionamento|clube|campo|pra[cç]a|per[ií]metro\s+[A-Za-zÀ-ÿ]+))\b/i);
+  if (mLoc) localReferencia = mLoc[1].trim().slice(0, 160);
+
+  // Título curto (máx. 75 caracteres) sem aberturas coloquiais
+  let tit = bruto
+    .replace(/^(?:eu\s+)?(?:quero|gostaria\s+de|queria|venho|gostaria\s+que)\s+(?:reclamar\s+(?:que|sobre|do|da)?|sugerir\s+(?:que)?|elogiar\s+(?:o|a)?|falar\s+sobre|registrar\s+(?:uma?\s+)?(?:reclama[cç][aã]o|sugest[aã]o|elogio)\s+(?:que|sobre)?)\s*/i, '')
+    .replace(/^(?:minha\s+(?:sugest[aã]o|reclama[cç][aã]o|cr[ií]tica)\s+[eé]\s+(?:que\s+)?|meu\s+elogio\s+[eé]\s+(?:para\s+|que\s+)?)/i, '')
+    .replace(/^(?:sobre\s+)/i, '')
+    .trim();
+  if (!tit) tit = bruto;
+  tit = tit.charAt(0).toUpperCase() + tit.slice(1);
+  if (tit.length > 75) {
+    const cut = tit.slice(0, 75);
+    const lastSp = cut.lastIndexOf(' ');
+    tit = (lastSp > 35 ? cut.slice(0, lastSp) : cut).replace(/[,;:\s]+$/, '') + '…';
+  } else {
+    tit = tit.replace(/[.!?]+$/, '');
+  }
+
+  return {
+    transcricao: bruto,
+    _origemLocal: true,
+    manifestacoes: [{
+      tipo: tipo,
+      categoria: categoria,
+      urgencia: urgencia,
+      titulo: tit,
+      descricao: descricao,
+      localReferencia: localReferencia,
+      transcricaoOriginal: bruto,
+      audioDriveUrl: ''
+    }]
+  };
+}
+
 function extrairNotaLocal_(texto) {
   const t = normalizarTextoComparacao_(texto);
   const mDig = t.match(/\b([1-5])\b/);
@@ -638,7 +790,7 @@ async function toggleGravacao(etapa) {
   if (STATE.recorder.activeEtapa) {
     return toast('Finalize a gravação em andamento antes de iniciar outra.', 'error');
   }
-  if (!STATE.bootstrap || !STATE.bootstrap.geminiKeyConfigured) {
+  if (!podeUsarSpeechAoVivo() && (!STATE.bootstrap || !STATE.bootstrap.geminiKeyConfigured)) {
     return toast('Chave Gemini ainda não configurada pelo Admin. Use o toque/teclado por enquanto.', 'error');
   }
   if (podeUsarSpeechAoVivo()) {
@@ -699,10 +851,11 @@ function aplicarResultadoVozEtapa(etapa, res) {
   }
 
   if (etapa === 'IDENTIFICACAO') {
+    const qlLimpo = normalizarQuadraLoteVoz_(res.quadraLote || '');
     const emailLimpo = normalizarEmailSemAcentos_(res.email || '');
-    if (res.quadraLote) document.getElementById('rspQL').value = res.quadraLote;
+    if (qlLimpo) document.getElementById('rspQL').value = qlLimpo;
     if (emailLimpo) document.getElementById('rspEmail').value = emailLimpo;
-    falarTexto('Entendi! Quadra e lote ' + (res.quadraLote || 'não identificado') +
+    falarTexto('Entendi! Quadra e lote ' + (qlLimpo || 'não identificado') +
       '. Confira os campos preenchidos, marque o aceite de privacidade e toque em Continuar.');
     toast('Identificação preenchida! Confira e toque em Continuar.', 'success');
   } else if (etapa === 'SATISFACAO') {
@@ -736,8 +889,11 @@ function aplicarResultadoVozEtapa(etapa, res) {
       document.getElementById('manLocal').value = m.localReferencia || '';
       STATE.manTranscricaoAtual = m.transcricaoOriginal || res.transcricao || '';
       STATE.manAudioUrlAtual = m.audioDriveUrl || '';
+      if (res._origemLocal && STATE.bootstrap && STATE.bootstrap.geminiKeyConfigured && tBox) {
+        tBox.innerHTML += '<div style="margin-top:6px;"><button type="button" class="btn btn-sm btn-secondary" onclick="refinarManifestacaoComIA()">✨ Refinar / separar com IA (opcional)</button></div>';
+      }
       falarTexto('Classifiquei como ' + m.tipo.toLowerCase() + ' com urgência ' + m.urgencia.toLowerCase() + ': ' + m.titulo + '. Confira e toque em Enviar Pesquisa.');
-      toast('Relato transcrito e classificado! Confira abaixo.', 'success');
+      toast(res._origemLocal ? 'Relato transcrito e classificado na hora! Confira abaixo.' : 'Relato transcrito e classificado! Confira abaixo.', 'success');
     } else if (mans.length > 1) {
       mans.forEach(function (m) { STATE.manifestacoesLista.push(m); });
       renderManifestacoesAdicionadas();
@@ -769,6 +925,12 @@ async function finalizarProcessamentoTexto_(etapa, texto) {
       aplicarResultadoVozEtapa(etapa, sugLocal);
       return;
     }
+  } else if (etapa === 'MANIFESTACAO') {
+    const manLocal = extrairManifestacaoLocal_(texto);
+    if (manLocal) {
+      aplicarResultadoVozEtapa(etapa, manLocal);
+      return;
+    }
   }
   setLoading(true, 'Classificando rapidamente sua fala...');
   try {
@@ -784,6 +946,24 @@ async function finalizarProcessamentoTexto_(etapa, texto) {
       tBox.innerHTML = '<strong style="color:#991b1b;">Erro ao classificar fala:</strong> ' + escapeHtml(err.message);
       tBox.classList.remove('hidden');
     }
+    toast(err.message, 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function refinarManifestacaoComIA() {
+  const texto = String(STATE.manTranscricaoAtual || document.getElementById('manDescricao').value || '').trim();
+  if (!texto) return toast('Nenhum relato para refinar com IA.', 'error');
+  setLoading(true, 'Refinando relato com IA...');
+  try {
+    const res = await callApi('processarTextoEtapa', {
+      etapa: 'MANIFESTACAO',
+      transcricao: texto,
+      respondentToken: STATE.respondentToken
+    });
+    aplicarResultadoVozEtapa('MANIFESTACAO', res);
+  } catch (err) {
     toast(err.message, 'error');
   } finally {
     setLoading(false);
